@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>激波管黎曼求解器 Shock Tube Riemann Solver</title>
+<style>
+:root{--bg:#0b1220;--card:#131e33;--card2:#0f1930;--ink:#e8eefb;--mut:#9db1d4;--acc:#34d399;--acc2:#f87171;--line:#1f3d3a}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:linear-gradient(160deg,#0b1220,#0a201c 60%,#0b1220);color:var(--ink)}
+header{padding:22px 16px 6px;max-width:1080px;margin:auto}
+h1{margin:0;font-size:clamp(22px,5vw,34px)}h1 span{color:var(--acc);font-size:.55em;display:block;margin-top:4px;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);line-height:1.65;max-width:800px}
+main{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:320px 1fr}.wide{grid-column:1/-1}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.card h2{margin:0 0 12px;font-size:16px;color:var(--acc)}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}
+select{width:100%;padding:9px;border-radius:10px;background:var(--card2);color:var(--ink);border:1px solid var(--line)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:8px 14px;cursor:pointer;font-size:14px}
+button:hover,button.on{border-color:var(--acc);color:var(--acc)}
+canvas{width:100%;height:auto;display:block;background:#081714;border-radius:12px;border:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin-top:12px}
+.stat{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:10px}
+.stat small{color:var(--mut);display:block;font-size:12px}.stat strong{font-size:19px;font-variant-numeric:tabular-nums}
+.note{color:var(--mut);line-height:1.7;font-size:14px}.note code{color:var(--acc2)}
+footer{max-width:1080px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:13px;line-height:1.7}
+.legend{font-size:13px;color:var(--mut);margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+<h1>激波管黎曼求解器<span>Shock Tube · Exact Riemann + MUSCL</span></h1>
+<p class="sub">Sod 激波管：一維可壓縮 Euler 方程的經典黎曼問題。左側以非線性波曲線（wave-curve）牛頓迭代精確求解星區壓力 p* 與速度 u*（膨脹波＋接觸不連續＋激波），右側以 MUSCL 有限體積法（原始變數重構＋minmod 限制器＋HLLC 通量＋SSP-RK2）數值求解，兩者即時疊圖比較——觀察限制器如何抑制激波附近的非物理振盪。</p>
+</header>
+<main>
+<section class="card">
+<h2>初始條件與數值參數</h2>
+<label>經典測試案例</label>
+<select id="preset">
+<option value="sod">Sod（標準）</option>
+<option value="lax">Lax</option>
+<option value="vacuum">123 問題（近真空）</option>
+<option value="strong">強激波（壓力比 100）</option>
+<option value="custom">自訂（調整下方滑桿）</option>
+</select>
+<label>左側密度 ρ<sub>L</sub><b id="rhoLVal"></b></label>
+<input type="range" id="rhoL" min="0.1" max="2" step="0.025" value="1">
+<label>左側壓力 p<sub>L</sub><b id="pLVal"></b></label>
+<input type="range" id="pL" min="0.1" max="10" step="0.05" value="1">
+<label>右側密度 ρ<sub>R</sub><b id="rhoRVal"></b></label>
+<input type="range" id="rhoR" min="0.05" max="2" step="0.025" value="0.125">
+<label>右側壓力 p<sub>R</sub><b id="pRVal"></b></label>
+<input type="range" id="pR" min="0.01" max="2" step="0.01" value="0.1">
+<label>比熱比 γ<b id="gVal"></b></label>
+<input type="range" id="gamma" min="1.1" max="1.67" step="0.01" value="1.4">
+<label>網格格數 N<b id="nVal"></b></label>
+<input type="range" id="cells" min="50" max="600" step="50" value="200">
+<label>斜率限制器 limiter</label>
+<select id="limiter">
+<option value="minmod">minmod（最耗散、無振盪）</option>
+<option value="mc">MC（較銳利）</option>
+<option value="superbee">superbee（最銳利）</option>
+<option value="none">無限制器（二階，見振盪）</option>
+<option value="first">一階迎風（最耗散）</option>
+</select>
+<label>CFL 數<b id="cflVal"></b></label>
+<input type="range" id="cfl" min="0.1" max="0.9" step="0.05" value="0.4">
+<label>時間 t<b id="tVal"></b></label>
+<input type="range" id="time" min="0" max="0.25" step="0.005" value="0.2">
+<div class="row">
+<button id="playBtn">▶ 播放</button>
+<button id="resetBtn">回到 t=0</button>
+</div>
+<p class="note">隔膜位於 x=0.5，定義域 [0,1]，邊界為透射（零梯度）。時間滑桿可任意拖曳——MUSCL 每次自 t=0 重新積分至目標時間。</p>
+</section>
+<section class="card">
+<h2>精確解 vs MUSCL</h2>
+<div class="row" id="varBtns">
+<button data-var="rho" class="on">密度 ρ</button>
+<button data-var="u">速度 u</button>
+<button data-var="p">壓力 p</button>
+<button data-var="mach">馬赫數 M</button>
+</div>
+<canvas id="plot" width="760" height="440"></canvas>
+<div class="legend"><span style="color:#34d399">— 精確黎曼解</span>　<span style="color:#f87171">— MUSCL 數值解</span>　<span style="color:#9db1d4">┆ 波前位置（膨脹頭／尾、接觸、激波）</span></div>
+<div class="stats">
+<div class="stat"><small>星區壓力 p*</small><strong id="stP">–</strong></div>
+<div class="stat"><small>星區速度 u*</small><strong id="stU">–</strong></div>
+<div class="stat"><small>星區密度 ρ*<sub>L</sub> / ρ*<sub>R</sub></small><strong id="stRho">–</strong></div>
+<div class="stat"><small>激波速度 S</small><strong id="stShock">–</strong></div>
+<div class="stat"><small>密度 L1 誤差</small><strong id="stErr">–</strong></div>
+<div class="stat"><small>MUSCL 步數</small><strong id="stSteps">–</strong></div>
+</div>
+</section>
+<section class="card wide">
+<h2>波系結構（x–t 圖示意）</h2>
+<canvas id="xt" width="1020" height="300"></canvas>
+<p class="note">精確解：星區壓力由非線性方程 f<sub>L</sub>(p) + f<sub>R</sub>(p) + (u<sub>R</sub> − u<sub>L</sub>) = 0 以牛頓法求根，其中 f 為激波（Rankine–Hugoniot）或膨脹波（等熵 Riemann 不變量）波曲線，依 p 與初始壓力大小自動判別波型；兩側膨脹過強時星區趨近真空（123 問題 p*≈0.0019），更強時形成真空，精確解亦有對應分支。MUSCL：每格以限制器重構原始變數至格面，HLLC 近似黎曼通量（含接觸波）更新守恆變數，SSP-RK2 時間推進，dt 由 CFL 條件決定。試著切換「無限制器」看激波後的 Gibbs 振盪，再切回 minmod——這正是 TVD 限制器的作用。本頁為理想氣體一維模型的教學模型／近似。</p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利教育用途，內容為教學模型與近似計算（一維理想氣體 Euler 方程，忽略黏性、熱傳導與真實氣體效應），不構成任何工程設計依據。</p>
+</footer>
+<script>
+(function(){
+'use strict';
+/* ================= Exact Riemann solver (Toro) ================= */
+function soundSpeed(rho,p,g){return Math.sqrt(g*p/rho);}
+/* Wave-curve function f_K(p) and derivative for side K.
+   p>pK: shock (Rankine-Hugoniot); p<=pK: rarefaction (isentropic). */
+function waveCurve(p,rhoK,pK,g){
+  if(p>pK){
+    var A=2/((g+1)*rhoK), B=(g-1)/(g+1)*pK;
+    var q=Math.sqrt(A/(p+B));
+    return {f:(p-pK)*q, df:q*(1-(p-pK)/(2*(p+B)))};
+  }
+  var aK=soundSpeed(rhoK,pK,g), pr=p/pK;
+  return {f:2*aK/(g-1)*(Math.pow(pr,(g-1)/(2*g))-1),
+          df:(1/(rhoK*aK))*Math.pow(pr,-(g+1)/(2*g))};
+}
+function starDensity(p,rhoK,pK,g){
+  if(p>pK){ /* shock jump */
+    var r=p/pK;
+    return rhoK*(((g+1)*r+(g-1))/((g-1)*r+(g+1)));
+  }
+  return rhoK*Math.pow(p/pK,1/g); /* isentropic */
+}
+function solveExact(L,R,g){
+  var aL=soundSpeed(L.rho,L.p,g), aR=soundSpeed(R.rho,R.p,g);
+  var vacuum=(2*aL/(g-1)+2*aR/(g-1))<=(R.u-L.u);
+  if(vacuum){
+    return {vacuum:true,pStar:0,uStar:null,rhoStarL:0,rhoStarR:0,iterations:0,
+      L:L,R:R,g:g,aL:aL,aR:aR,
+      speeds:{headL:L.u-aL,tailL:L.u+2*aL/(g-1),contact:null,
+              tailR:R.u-2*aR/(g-1),headR:R.u+aR,shock:null}};
+  }
+  /* PVRS initial guess, then Newton on fL(p)+fR(p)+(uR-uL)=0 */
+  var p=Math.max(1e-9,0.5*(L.p+R.p)-0.125*(R.u-L.u)*(L.rho+R.rho)*(aL+aR));
+  var it=0,dp=Infinity;
+  while(it<100&&Math.abs(dp)>1e-12){
+    var wl=waveCurve(p,L.rho,L.p,g), wr=waveCurve(p,R.rho,R.p,g);
+    var F=wl.f+wr.f+(R.u-L.u);
+    dp=-F/(wl.df+wr.df);
+    p=Math.max(1e-12,p+dp); it++;
+  }
+  var fl=waveCurve(p,L.rho,L.p,g).f, fr=waveCurve(p,R.rho,R.p,g).f;
+  var u=0.5*(L.u+R.u+fr-fl);
+  var rhoL=starDensity(p,L.rho,L.p,g), rhoR=starDensity(p,R.rho,R.p,g);
+  var speeds={contact:u};
+  if(p>L.p){ speeds.shockL=L.u-aL*Math.sqrt((g+1)/(2*g)*p/L.p+(g-1)/(2*g)); speeds.headL=speeds.tailL=speeds.shockL; }
+  else{ speeds.headL=L.u-aL; speeds.tailL=u-soundSpeed(rhoL,p,g); }
+  if(p>R.p){ speeds.shock=R.u+aR*Math.sqrt((g+1)/(2*g)*p/R.p+(g-1)/(2*g)); speeds.headR=speeds.tailR=speeds.shock; }
+  else{ speeds.headR=R.u+aR; speeds.tailR=u+soundSpeed(rhoR,p,g); }
+  return {vacuum:false,pStar:p,uStar:u,rhoStarL:rhoL,rhoStarR:rhoR,iterations:it,
+    L:L,R:R,g:g,aL:aL,aR:aR,speeds:speeds};
+}
+/* Sample exact solution at similarity variable S=(x-x0)/t */
+function sampleExact(ex,S){
+  var L=ex.L,R=ex.R,g=ex.g;
+  if(ex.vacuum){
+    if(S<=ex.speeds.headL) return {rho:L.rho,u:L.u,p:L.p};
+    if(S<ex.speeds.tailL){ /* left fan */
+      var u=2/(g+1)*(ex.aL+0.5*(g-1)*L.u+S);
+      var a=2/(g+1)*(ex.aL+0.5*(g-1)*(L.u-S));
+      return {rho:L.rho*Math.pow(a/ex.aL,2/(g-1)),u:u,p:L.p*Math.pow(a/ex.aL,2*g/(g-1))};
+    }
+    if(S<=ex.speeds.tailR) return {rho:0,u:S,p:0}; /* vacuum */
+    if(S<ex.speeds.headR){ /* right fan */
+      var u2=2/(g+1)*(-ex.aR+0.5*(g-1)*R.u+S);
+      var a2=2/(g+1)*(ex.aR-0.5*(g-1)*(R.u-S));
+      return {rho:R.rho*Math.pow(a2/ex.aR,2/(g-1)),u:u2,p:R.p*Math.pow(a2/ex.aR,2*g/(g-1))};
+    }
+    return {rho:R.rho,u:R.u,p:R.p};
+  }
+  var p=ex.pStar,u=ex.uStar;
+  if(S<=u){ /* left of contact */
+    if(p>L.p){ /* left shock */
+      if(S<=ex.speeds.shockL) return {rho:L.rho,u:L.u,p:L.p};
+      return {rho:ex.rhoStarL,u:u,p:p};
+    }
+    if(S<=ex.speeds.headL) return {rho:L.rho,u:L.u,p:L.p};
+    if(S>=ex.speeds.tailL) return {rho:ex.rhoStarL,u:u,p:p};
+    var uf=2/(g+1)*(ex.aL+0.5*(g-1)*L.u+S);
+    var af=2/(g+1)*(ex.aL+0.5*(g-1)*(L.u-S));
+    return {rho:L.rho*Math.pow(af/ex.aL,2/(g-1)),u:uf,p:L.p*Math.pow(af/ex.aL,2*g/(g-1))};
+  }
+  /* right of contact */
+  if(p>R.p){ /* right shock */
+    if(S>=ex.speeds.shock) return {rho:R.rho,u:R.u,p:R.p};
+    return {rho:ex.rhoStarR,u:u,p:p};
+  }
+  if(S>=ex.speeds.headR) return {rho:R.rho,u:R.u,p:R.p};
+  if(S<=ex.speeds.tailR) return {rho:ex.rhoStarR,u:u,p:p};
+  var ur=2/(g+1)*(-ex.aR+0.5*(g-1)*R.u+S);
+  var ar=2/(g+1)*(ex.aR-0.5*(g-1)*(R.u-S));
+  return {rho:R.rho*Math.pow(ar/ex.aR,2/(g-1)),u:ur,p:R.p*Math.pow(ar/ex.aR,2*g/(g-1))};
+}
+/* ================= MUSCL finite-volume solver ================= */
+function primFromCons(U,g){
+  var rho=U[0],u=U[1]/rho;
+  return {rho:rho,u:u,p:(g-1)*(U[2]-0.5*rho*u*u)};
+}
+function consFromPrim(q,g){
+  return [q.rho,q.rho*q.u,q.p/(g-1)+0.5*q.rho*q.u*q.u];
+}
+function physFlux(U,g){
+  var q=primFromCons(U,g);
+  return [q.rho*q.u,q.rho*q.u*q.u+q.p,q.u*(U[2]+q.p)];
+}
+/* HLLC approximate Riemann flux (Toro wave-speed estimates) */
+function hllcFlux(UL,UR,g){
+  var L=primFromCons(UL,g),R=primFromCons(UR,g);
+  var aL=soundSpeed(L.rho,L.p,g),aR=soundSpeed(R.rho,R.p,g);
+  var pStar=Math.max(0,0.5*(L.p+R.p)-0.5*(R.u-L.u)*0.25*(L.rho+R.rho)*(aL+aR));
+  var qL=pStar<=L.p?1:Math.sqrt(1+(g+1)/(2*g)*(pStar/L.p-1));
+  var qR=pStar<=R.p?1:Math.sqrt(1+(g+1)/(2*g)*(pStar/R.p-1));
+  var SL=L.u-aL*qL, SR=R.u+aR*qR;
+  var SM=(R.p-L.p+L.rho*L.u*(SL-L.u)-R.rho*R.u*(SR-R.u))/
+         (L.rho*(SL-L.u)-R.rho*(SR-R.u));
+  function starState(U,q,S){
+    var f=q.rho*(S-q.u)/(S-SM);
+    return [f,f*SM,f*(U[2]/q.rho+(SM-q.u)*(SM+q.p/(q.rho*(S-q.u))))];
+  }
+  var i,F;
+  if(0<=SL) return physFlux(UL,g);
+  if(SL<=0&&0<=SM){
+    var Us=starState(UL,L,SL); F=physFlux(UL,g);
+    return F.map(function(v,i2){return v+SL*(Us[i2]-UL[i2]);});
+  }
+  if(SM<=0&&0<=SR){
+    var Us2=starState(UR,R,SR); F=physFlux(UR,g);
+    return F.map(function(v,i2){return v+SR*(Us2[i2]-UR[i2]);});
+  }
+  return physFlux(UR,g);
+}
+function limiterSlope(kind,a,b){
+  if(kind==='first') return 0;
+  if(kind==='none') return 0.5*(a+b); /* centred slope: unlimited 2nd order */
+  if(a*b<=0) return 0;
+  var s=a>0?1:-1,aa=Math.abs(a),bb=Math.abs(b);
+  if(kind==='superbee') return s*Math.max(Math.min(2*aa,bb),Math.min(aa,2*bb));
+  if(kind==='mc') return s*Math.min(2*aa,2*bb,0.5*(aa+bb));
+  return s*Math.min(aa,bb); /* minmod */
+}
+function runMUSCL(opts){
+  var L=opts.L,R=opts.R,g=opts.gamma||1.4,N=opts.N||200;
+  var tEnd=opts.tEnd,CFL=opts.cfl||0.4,limiter=opts.limiter||'minmod';
+  var x0=opts.x0!==undefined?opts.x0:0.5;
+  var dx=1/N,i,k;
+  var U=[];
+  for(i=0;i<N;i++){
+    var xc=(i+0.5)*dx;
+    U.push(consFromPrim(xc<x0?L:R,g));
+  }
+  function rhs(Uin){
+    var P=Uin.map(function(u){return primFromCons(u,g);});
+    var Pe=[P[0],P[0]].concat(P,[P[N-1],P[N-1]]); /* transmissive ghosts */
+    var F=[];
+    for(var f=0;f<=N;f++){
+      var li=f+1,ri=f+2; /* Pe indices of left/right cells at this face */
+      var qL={},qR={};
+      ['rho','u','p'].forEach(function(key){
+        var sl=limiterSlope(limiter,Pe[li][key]-Pe[li-1][key],Pe[li+1][key]-Pe[li][key]);
+        var sr=limiterSlope(limiter,Pe[ri][key]-Pe[ri-1][key],Pe[ri+1][key]-Pe[ri][key]);
+        qL[key]=Pe[li][key]+0.5*sl;
+        qR[key]=Pe[ri][key]-0.5*sr;
+      });
+      qL.rho=Math.max(qL.rho,1e-10);qL.p=Math.max(qL.p,1e-10);
+      qR.rho=Math.max(qR.rho,1e-10);qR.p=Math.max(qR.p,1e-10);
+      F.push(hllcFlux(consFromPrim(qL,g),consFromPrim(qR,g),g));
+    }
+    var dU=[];
+    for(var c=0;c<N;c++){
+      dU.push([-(F[c+1][0]-F[c][0])/dx,-(F[c+1][1]-F[c][1])/dx,-(F[c+1][2]-F[c][2])/dx]);
+    }
+    return dU;
+  }
+  var t=0,steps=0;
+  while(t<tEnd-1e-13&&steps<200000){
+    var smax=0;
+    for(i=0;i<N;i++){
+      var q=primFromCons(U[i],g);
+      var s=Math.abs(q.u)+soundSpeed(Math.max(q.rho,1e-12),Math.max(q.p,1e-12),g);
+      if(s>smax)smax=s;
+    }
+    var dt=Math.min(CFL*dx/Math.max(smax,1e-9),tEnd-t);
+    var k1=rhs(U);
+    var U1=U.map(function(u,i2){return [u[0]+dt*k1[i2][0],u[1]+dt*k1[i2][1],u[2]+dt*k1[i2][2]];});
+    var k2=rhs(U1);
+    U=U.map(function(u,i2){return [u[0]+0.5*dt*(k1[i2][0]+k2[i2][0]),
+                                   u[1]+0.5*dt*(k1[i2][1]+k2[i2][1]),
+                                   u[2]+0.5*dt*(k1[i2][2]+k2[i2][2])];});
+    t+=dt;steps++;
+  }
+  var x=[],rho=[],u=[],p=[];
+  for(i=0;i<N;i++){
+    x.push((i+0.5)*dx);
+    var qq=primFromCons(U[i],g);
+    rho.push(qq.rho);u.push(qq.u);p.push(qq.p);
+  }
+  return {x:x,rho:rho,u:u,p:p,t:t,steps:steps,N:N,dx:dx};
+}
+function l1DensityError(ex,muscl,x0){
+  if(muscl.t<=0) return 0;
+  var sum=0;
+  for(var i=0;i<muscl.N;i++){
+    var S=(muscl.x[i]-x0)/muscl.t;
+    sum+=Math.abs(muscl.rho[i]-sampleExact(ex,S).rho);
+  }
+  return sum/muscl.N;
+}
+var PRESETS={
+  sod:{L:{rho:1,u:0,p:1},R:{rho:0.125,u:0,p:0.1}},
+  lax:{L:{rho:0.445,u:0.698,p:3.528},R:{rho:0.5,u:0,p:0.571}},
+  vacuum:{L:{rho:1,u:-2,p:0.4},R:{rho:1,u:2,p:0.4}},
+  strong:{L:{rho:1,u:0,p:10},R:{rho:0.125,u:0,p:0.1}}
+};
+/* ---------- UI ---------- */
+var state={exact:null,muscl:null,variable:'rho',playing:false,initial:null};
+function $(id){return document.getElementById(id);}
+function currentInitial(){
+  var preset=$('preset').value;
+  if(preset!=='custom'&&PRESETS[preset]){
+    var pr=PRESETS[preset];
+    return {L:{rho:pr.L.rho,u:pr.L.u,p:pr.L.p},R:{rho:pr.R.rho,u:pr.R.u,p:pr.R.p}};
+  }
+  return {L:{rho:+$('rhoL').value,u:0,p:+$('pL').value},
+          R:{rho:+$('rhoR').value,u:0,p:+$('pR').value}};
+}
+function labels(){
+  $('rhoLVal').textContent=(+$('rhoL').value).toFixed(3);
+  $('pLVal').textContent=(+$('pL').value).toFixed(2);
+  $('rhoRVal').textContent=(+$('rhoR').value).toFixed(3);
+  $('pRVal').textContent=(+$('pR').value).toFixed(2);
+  $('gVal').textContent=(+$('gamma').value).toFixed(2);
+  $('nVal').textContent=$('cells').value;
+  $('cflVal').textContent=(+$('cfl').value).toFixed(2);
+  $('tVal').textContent=(+$('time').value).toFixed(3);
+}
+function varValue(q,g){
+  var v=state.variable;
+  if(v==='mach') return q.rho>1e-9?q.u/soundSpeed(q.rho,Math.max(q.p,1e-12),g):0;
+  return q[v];
+}
+function update(){
+  labels();
+  var init=currentInitial(),g=+$('gamma').value,t=+$('time').value;
+  state.initial=init;
+  var ex=solveExact(init.L,init.R,g);
+  var mus=runMUSCL({L:init.L,R:init.R,gamma:g,N:+$('cells').value,tEnd:t,
+    cfl:+$('cfl').value,limiter:$('limiter').value});
+  state.exact=ex;state.muscl=mus;
+  $('stP').textContent=ex.vacuum?'0（真空）':ex.pStar.toFixed(5);
+  $('stU').textContent=ex.vacuum?'—':ex.uStar.toFixed(5);
+  $('stRho').textContent=ex.rhoStarL.toFixed(3)+' / '+ex.rhoStarR.toFixed(3);
+  $('stShock').textContent=ex.speeds.shock?ex.speeds.shock.toFixed(3):'—';
+  $('stErr').textContent=l1DensityError(ex,mus,0.5).toExponential(2);
+  $('stSteps').textContent=mus.steps;
+  drawPlot();drawXT();
+}
+function drawPlot(){
+  var cv=$('plot');if(!cv||!cv.getContext)return;
+  var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  var ex=state.exact,mus=state.muscl,g=+$('gamma').value,t=mus.t;
+  var xs=[],exactVals=[],musVals=[],i;
+  for(i=0;i<=400;i++){
+    var x=i/400;xs.push(x);
+    var q=t>0?sampleExact(ex,(x-0.5)/t):(x<0.5?ex.L:ex.R);
+    exactVals.push(varValue(q,g));
+  }
+  for(i=0;i<mus.N;i++) musVals.push(varValue({rho:mus.rho[i],u:mus.u[i],p:mus.p[i]},g));
+  var all=exactVals.concat(musVals);
+  var lo=Math.min.apply(null,all),hi=Math.max.apply(null,all);
+  if(hi-lo<1e-9){hi+=0.5;lo-=0.5;}
+  var pad=(hi-lo)*0.12;lo-=pad;hi+=pad;
+  var x0=58,x1=W-20,y0=22,y1=H-42;
+  function X(x){return x0+x*(x1-x0);}
+  function Y(v){return y0+(hi-v)/(hi-lo)*(y1-y0);}
+  ctx.font='12px system-ui';ctx.fillStyle='#9db1d4';
+  for(var gy=0;gy<=4;gy++){
+    var v=lo+(hi-lo)*gy/4;
+    ctx.strokeStyle='#1c2f2c';ctx.beginPath();ctx.moveTo(x0,Y(v));ctx.lineTo(x1,Y(v));ctx.stroke();
+    ctx.fillText(v.toFixed(2),8,Y(v)+4);
+  }
+  for(var gx=0;gx<=10;gx++){ctx.fillText((gx/10).toFixed(1),X(gx/10)-8,y1+18);}
+  ctx.fillText('x',x1-12,y1+34);
+  /* wave markers */
+  if(t>0){
+    var marks=[['膨脹頭',ex.speeds.headL],['膨脹尾',ex.speeds.tailL],
+               ['接觸',ex.speeds.contact],['激波',ex.speeds.shock]];
+    ctx.setLineDash([4,4]);
+    marks.forEach(function(mk){
+      if(mk[1]===null||mk[1]===undefined)return;
+      var wx=0.5+mk[1]*t;if(wx<0||wx>1)return;
+      ctx.strokeStyle='rgba(157,177,212,0.55)';
+      ctx.beginPath();ctx.moveTo(X(wx),y0);ctx.lineTo(X(wx),y1);ctx.stroke();
+      ctx.fillStyle='#9db1d4';ctx.fillText(mk[0],X(wx)-16,y0+12);
+    });
+    ctx.setLineDash([]);
+  }
+  ctx.strokeStyle='#34d399';ctx.lineWidth=2.5;ctx.beginPath();
+  xs.forEach(function(x,i2){if(i2===0)ctx.moveTo(X(x),Y(exactVals[i2]));else ctx.lineTo(X(x),Y(exactVals[i2]));});
+  ctx.stroke();
+  ctx.strokeStyle='rgba(248,113,113,0.9)';ctx.lineWidth=1.6;ctx.beginPath();
+  mus.x.forEach(function(x,i2){if(i2===0)ctx.moveTo(X(x),Y(musVals[i2]));else ctx.lineTo(X(x),Y(musVals[i2]));});
+  ctx.stroke();
+}
+function drawXT(){
+  var cv=$('xt');if(!cv||!cv.getContext)return;
+  var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  var ex=state.exact,tNow=state.muscl.t,tMax=0.25;
+  var x0=58,x1=W-30,y0=18,y1=H-36;
+  function X(x){return x0+x*(x1-x0);}
+  function Y(t){return y1-t/tMax*(y1-y0);}
+  ctx.font='12px system-ui';ctx.fillStyle='#9db1d4';
+  ctx.strokeStyle='#1c2f2c';
+  for(var gx=0;gx<=10;gx++){ctx.beginPath();ctx.moveTo(X(gx/10),y0);ctx.lineTo(X(gx/10),y1);ctx.stroke();
+    ctx.fillText((gx/10).toFixed(1),X(gx/10)-8,y1+18);}
+  ctx.fillText('t',14,y0+4);ctx.fillText('x',x1-8,y1+32);
+  /* diaphragm */
+  ctx.strokeStyle='#47619b';ctx.beginPath();ctx.moveTo(X(0.5),Y(0));ctx.lineTo(X(0.5),Y(0.012));ctx.stroke();
+  function ray(speed,color,label){
+    if(speed===null||speed===undefined)return;
+    var tEnd=tMax,xEnd=0.5+speed*tEnd;
+    if(xEnd>1){tEnd=(1-0.5)/speed;xEnd=1;}
+    if(xEnd<0){tEnd=(0-0.5)/speed;xEnd=0;}
+    ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+    ctx.moveTo(X(0.5),Y(0));ctx.lineTo(X(xEnd),Y(tEnd));ctx.stroke();
+    ctx.fillStyle=color;ctx.fillText(label,X(xEnd)-14,Y(tEnd)-6);
+  }
+  ray(ex.speeds.headL,'#38bdf8','膨脹頭');
+  ray(ex.speeds.tailL,'#38bdf8','膨脹尾');
+  ray(ex.speeds.contact,'#f59e0b','接觸');
+  ray(ex.speeds.shock,'#f87171','激波');
+  if(ex.vacuum){ray(ex.speeds.tailR,'#a78bfa','真空邊界');}
+  /* current time slice */
+  ctx.strokeStyle='rgba(232,238,251,0.7)';ctx.setLineDash([6,5]);
+  ctx.beginPath();ctx.moveTo(x0,Y(tNow));ctx.lineTo(x1,Y(tNow));ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle='#e8eefb';ctx.fillText('目前 t = '+tNow.toFixed(3),x0+8,Y(tNow)-6);
+}
+['rhoL','pL','rhoR','pR'].forEach(function(id){
+  $(id).addEventListener('input',function(){$('preset').value='custom';update();});
+});
+$('preset').addEventListener('change',function(){
+  var pr=PRESETS[$('preset').value];
+  if(pr){$('rhoL').value=pr.L.rho;$('pL').value=pr.L.p;
+         $('rhoR').value=pr.R.rho;$('pR').value=pr.R.p;}
+  update();
+});
+['gamma','cells','cfl','time'].forEach(function(id){$(id).addEventListener('input',update);});
+$('limiter').addEventListener('change',update);
+document.querySelectorAll('#varBtns button').forEach(function(btn){
+  btn.addEventListener('click',function(){
+    document.querySelectorAll('#varBtns button').forEach(function(b){b.classList.remove('on');});
+    btn.classList.add('on');state.variable=btn.getAttribute('data-var');drawPlot();
+  });
+});
+var raf=(typeof requestAnimationFrame!=='undefined')?requestAnimationFrame:null;
+var lastTs=0;
+function loop(ts){
+  if(!state.playing)return;
+  if(lastTs&&ts-lastTs>50){
+    lastTs=ts;
+    var t=+$('time').value+0.005;
+    if(t>0.25){t=0.25;state.playing=false;$('playBtn').textContent='▶ 播放';}
+    $('time').value=t;update();
+  }else if(!lastTs){lastTs=ts;}
+  if(state.playing&&raf)raf(loop);
+}
+$('playBtn').addEventListener('click',function(){
+  if(+$('time').value>=0.25)$('time').value=0;
+  state.playing=!state.playing;
+  this.textContent=state.playing?'⏸ 暫停':'▶ 播放';
+  lastTs=0;
+  if(state.playing&&raf)raf(loop);
+});
+$('resetBtn').addEventListener('click',function(){
+  state.playing=false;$('playBtn').textContent='▶ 播放';$('time').value=0;update();
+});
+update();
+window.__app={soundSpeed:soundSpeed,waveCurve:waveCurve,starDensity:starDensity,
+  solveExact:solveExact,sampleExact:sampleExact,primFromCons:primFromCons,
+  consFromPrim:consFromPrim,hllcFlux:hllcFlux,limiterSlope:limiterSlope,
+  runMUSCL:runMUSCL,l1DensityError:l1DensityError,PRESETS:PRESETS,state:state};
+})();
+</script>
+</body>
+</html>
